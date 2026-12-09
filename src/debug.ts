@@ -49,9 +49,13 @@ export function redactSensitiveText(value: string): string {
     .replace(PROFILE_ARN_PATTERN, "<redacted-profile-arn>");
 }
 
-/** Return a safe message for an unknown caught value. */
+/** Return a safe message for an unknown caught value. A hostile value that throws while being read yields a fixed text. */
 export function formatSafeError(error: unknown): string {
-  return redactSensitiveText(error instanceof Error ? error.message : String(error));
+  try {
+    return redactSensitiveText(error instanceof Error ? String(error.message) : String(error));
+  } catch {
+    return "unreadable error";
+  }
 }
 
 /** Redact auth tokens and profile identities in structured debug output. */

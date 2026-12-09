@@ -59,6 +59,28 @@ describe("Feature 3: OAuth — Token Refresh", () => {
       vi.unstubAllGlobals();
     });
 
+    it("keeps the social provider across a desktop refresh, so memory calls still name it", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ accessToken: "desk_at", expiresIn: 3600 }),
+        }),
+      );
+
+      const creds = (await refreshKiroToken({
+        refresh: "desk_rt|desktop",
+        access: "old",
+        expires: 0,
+        region: "us-east-1",
+        authMethod: "desktop",
+        socialProvider: "github",
+      } as KiroCredentials)) as KiroCredentials;
+
+      expect(creds.socialProvider).toBe("github");
+      vi.unstubAllGlobals();
+    });
+
     it("refreshes desktop tokens via Kiro auth service", async () => {
       const mockFetch = vi.fn().mockResolvedValueOnce({
         ok: true,

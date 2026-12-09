@@ -310,4 +310,79 @@ describe("Feature 10: Interactive Login", () => {
       vi.unstubAllGlobals();
     });
   });
+
+  // The visible "Web Login" option. Drives the real localhost callback server; only the token
+  // exchange is stubbed. The credential it yields must authenticate a memory call, which needs
+  // X-Kiro-Idp, so it has to record which social provider signed in.
+  describe("Web Login (portal) → memory identity", () => {
+    async function webLogin(callbackQuery: (state: string) => string) {
+      const { showLoginUI } = await import("../src/login-ui.js");
+      vi.mocked(showLoginUI).mockResolvedValueOnce({ method: "personal" });
+      const { get } = await import("node:http");
+      // A fresh, unpooled connection: a kept-alive socket would reach the previous test's server.
+      const hitCallback = (path: string) =>
+        new Promise<void>((resolve, reject) => {
+          get({ host: "localhost", port: 3128, path, agent: false }, (res) => {
+            res.resume();
+            res.on("end", resolve);
+          }).on("error", reject);
+        });
+      const exchange = vi.fn(async () => ({
+        ok: true,
+        json: () => Promise.resolve({ accessToken: "portal-at", refreshToken: "portal-rt", expiresIn: 3600 }),
+      }));
+      vi.stubGlobal("fetch", exchange);
+      const callbacks = makeCallbacks("");
+      callbacks.onAuth.mockImplementation(async ({ url }: { url: string }) => {
+        const state = new URL(url).searchParams.get("state") ?? "";
+        await hitCallback(`/oauth/callback?${callbackQuery(state)}`);
+      });
+      try {
+        return { creds: (await interactiveLogin(callbacks)) as KiroCredentials, exchange };
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+
+    async function memoryIdpFor(creds: KiroCredentials) {
+      const { createKiroMemoryClient } = await import("../src/memory.js");
+      const sent: Array<Record<string, string>> = [];
+      const client = createKiroMemoryClient({
+        getCredential: () => creds,
+        fetch: (async (_url: string, init?: RequestInit) => {
+          sent.push(init?.headers as Record<string, string>);
+          return new Response(null, { status: 200, headers: { "smithy-protocol": "rpc-v2-cbor" } });
+        }) as typeof fetch,
+      });
+      await client.delete("x").catch(() => undefined);
+      return sent[0]?.["X-Kiro-Idp"];
+    }
+
+    it.each([
+      ["google", "Google"],
+      ["github", "Github"],
+    ])("records a %s sign-in and authenticates memory as %s", async (option, idp) => {
+      const { creds, exchange } = await webLogin((state) => `state=${state}&code=c0de&login_option=${option}`);
+
+      expect(creds).toMatchObject({ authMethod: "desktop", socialProvider: option, access: "portal-at" });
+      // The token was exchanged for that provider: login_option rides inside redirect_uri.
+      const body = JSON.parse((exchange.mock.calls[0] as unknown as [string, RequestInit])[1].body as string);
+      expect(body.redirect_uri).toContain(`login_option=${option}`);
+      expect(await memoryIdpFor(creds)).toBe(idp);
+    });
+
+    it("records no provider for a callback that names none, so memory refuses rather than guesses", async () => {
+      const { creds } = await webLogin((state) => `state=${state}&code=c0de`);
+
+      expect(creds.authMethod).toBe("desktop");
+      expect(creds).not.toHaveProperty("socialProvider");
+      expect(await memoryIdpFor(creds)).toBeUndefined();
+    });
+
+    it("ignores a login_option that is not a social provider", async () => {
+      const { creds } = await webLogin((state) => `state=${state}&code=c0de&login_option=builderid`);
+
+      expect(creds).not.toHaveProperty("socialProvider");
+    });
+  });
 });

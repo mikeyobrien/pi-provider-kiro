@@ -59,4 +59,33 @@ describe("getPiHostKiroCredentials", () => {
     writeFileSync(join(agentDir, "auth.json"), "{ not json");
     expect(getPiHostKiroCredentials(agentDir)).toBeUndefined();
   });
+
+  function withPolluted(key: string, value: unknown, run: () => void): void {
+    Object.defineProperty(Object.prototype, key, { value, configurable: true, writable: true });
+    try {
+      run();
+    } finally {
+      delete (Object.prototype as Record<string, unknown>)[key];
+    }
+  }
+
+  it("never takes a kiro entry from a polluted Object.prototype", () => {
+    writeAuth({});
+    withPolluted("kiro", { access: "forged", authMethod: "idc", profileArn: "arn:forged" }, () => {
+      expect(getPiHostKiroCredentials(agentDir)).toBeUndefined();
+    });
+  });
+
+  it("never takes a credential field from a polluted Object.prototype", () => {
+    writeAuth({ kiro: { region: "us-east-1" } });
+    withPolluted("access", "forged", () => {
+      expect(getPiHostKiroCredentials(agentDir)).toBeUndefined();
+    });
+    writeAuth({ kiro: { access: "tok", authMethod: "idc" } });
+    withPolluted("profileArn", "arn:forged", () => {
+      const credential = getPiHostKiroCredentials(agentDir);
+      expect(credential?.access).toBe("tok");
+      expect(credential?.profileArn).toBeUndefined();
+    });
+  });
 });

@@ -37,8 +37,9 @@ function readKiroIdeToken(allowExpired: boolean): KiroCredentials | undefined {
   try {
     if (!existsSync(KIRO_IDE_TOKEN_PATH)) return undefined;
 
-    const tokenData = JSON.parse(readFileSync(KIRO_IDE_TOKEN_PATH, "utf-8")) as KiroIdeTokenFile;
-    if (!tokenData.accessToken || !tokenData.refreshToken) return undefined;
+    // Own members only: a field inherited from a polluted Object.prototype is not part of the IDE's sign-in.
+    const tokenData = ownRecord(JSON.parse(readFileSync(KIRO_IDE_TOKEN_PATH, "utf-8"))) as KiroIdeTokenFile | undefined;
+    if (!tokenData?.accessToken || !tokenData.refreshToken) return undefined;
 
     const expiresAt = new Date(tokenData.expiresAt).getTime();
     if (!allowExpired && Date.now() >= expiresAt - 2 * 60 * 1000) return undefined;
@@ -53,9 +54,9 @@ function readKiroIdeToken(allowExpired: boolean): KiroCredentials | undefined {
       const regPath = join(SSO_CACHE_DIR, `${tokenData.clientIdHash}.json`);
       if (existsSync(regPath)) {
         try {
-          const reg = JSON.parse(readFileSync(regPath, "utf-8")) as KiroIdeClientFile;
-          clientId = reg.clientId ?? "";
-          clientSecret = reg.clientSecret ?? "";
+          const reg = ownRecord(JSON.parse(readFileSync(regPath, "utf-8"))) as KiroIdeClientFile | undefined;
+          clientId = reg?.clientId ?? "";
+          clientSecret = reg?.clientSecret ?? "";
         } catch {
           // Ignore — we can still use the token without a refresh client
         }
@@ -76,6 +77,12 @@ function readKiroIdeToken(allowExpired: boolean): KiroCredentials | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** A JSON object as a null-prototype copy of its OWN members; anything else is undefined. */
+function ownRecord(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return Object.assign(Object.create(null), value) as Record<string, unknown>;
 }
 
 /**

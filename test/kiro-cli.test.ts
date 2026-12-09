@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -15,7 +15,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function makeTokenDb(profileArn?: string, authMethod: "idc" | "desktop" = "idc", region = "eu-central-1"): string {
+function makeTokenDb(
+  profileArn?: string,
+  authMethod: "idc" | "desktop" = "idc",
+  region = "eu-central-1",
+  extra: Record<string, unknown> = {},
+): string {
   tempDir = mkdtempSync(join(tmpdir(), "kiro-cli-test-"));
   const dbPath = join(tempDir, "data.sqlite3");
   const db = new DatabaseSync(dbPath);
@@ -26,6 +31,7 @@ function makeTokenDb(profileArn?: string, authMethod: "idc" | "desktop" = "idc",
     region,
     expires_at: new Date(Date.now() + 3600000).toISOString(),
     ...(profileArn ? { profile_arn: profileArn } : {}),
+    ...extra,
   });
   const key = authMethod === "idc" ? "kirocli:odic:token" : "kirocli:social:token";
   db.prepare(`INSERT INTO auth_kv (key, value) VALUES (?, ?)`).run(key, token);
@@ -54,6 +60,117 @@ describe("tryKiroCliToken (#110)", () => {
     const result = tryKiroCliToken(dbPath, "kirocli:social:token", "desktop");
     expect(result?.profileArn).toBe(pinnedArn);
     expect(result?.authMethod).toBe("desktop");
+  });
+
+  // The memory API requires X-Kiro-Idp, and a social token is the only record
+  // of whether the sign-in was Google or GitHub (kiro-cli SocialToken.provider).
+  it("carries the social provider through the desktop token path", () => {
+    const dbPath = makeTokenDb(undefined, "desktop", undefined, { provider: "github" });
+    expect(tryKiroCliToken(dbPath, "kirocli:social:token", "desktop")?.socialProvider).toBe("github");
+  });
+
+  it("leaves socialProvider absent when the social token names none", () => {
+    const dbPath = makeTokenDb(undefined, "desktop");
+    expect(tryKiroCliToken(dbPath, "kirocli:social:token", "desktop")).not.toHaveProperty("socialProvider");
+  });
+
+  it("writes the provider back with a refreshed social token, never clearing it", async () => {
+    // getKiroCliDbPath resolves under the home directory, so point HOME at a scratch tree.
+    tempDir = mkdtempSync(join(tmpdir(), "kiro-cli-home-"));
+    const home = tempDir;
+    const dataDir =
+      process.platform === "darwin"
+        ? join(home, "Library", "Application Support", "kiro-cli")
+        : join(home, ".local", "share", "kiro-cli");
+    mkdirSync(dataDir, { recursive: true });
+    const dbPath = join(dataDir, "data.sqlite3");
+    const seed = new DatabaseSync(dbPath);
+    seed.exec("CREATE TABLE auth_kv (key TEXT PRIMARY KEY, value TEXT)");
+    seed
+      .prepare("INSERT INTO auth_kv (key, value) VALUES (?, ?)")
+      .run("kirocli:social:token", JSON.stringify({ access_token: "a", refresh_token: "r", provider: "google" }));
+    seed.close();
+    vi.stubEnv("HOME", home);
+    const { saveKiroCliCredentials } = await import("../src/kiro-cli.js");
+    const base = {
+      refresh: "new-rt|desktop",
+      access: "new-at",
+      expires: Date.now() + 3_600_000,
+      clientId: "",
+      clientSecret: "",
+      region: "us-east-1",
+      authMethod: "desktop" as const,
+    };
+    const read = () => {
+      const db = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        const row = db.prepare("SELECT value FROM auth_kv WHERE key = 'kirocli:social:token'").get() as {
+          value: string;
+        };
+        return JSON.parse(row.value);
+      } finally {
+        db.close();
+      }
+    };
+
+    try {
+      expect(getKiroCliDbPath()).toBe(dbPath);
+      saveKiroCliCredentials({ ...base, socialProvider: "github" });
+      expect(read()).toMatchObject({ access_token: "new-at", refresh_token: "new-rt", provider: "github" });
+
+      // A refresh of that same session that carried no provider keeps the session's own provider.
+      saveKiroCliCredentials({ ...base, refresh: "rotated-rt|desktop", access: "rotated-at" }, "new-rt|desktop");
+      expect(read()).toMatchObject({ access_token: "rotated-at", refresh_token: "rotated-rt", provider: "github" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("never writes a providerless new sign-in beside an earlier sign-in's provider, across a restart", async () => {
+    tempDir = mkdtempSync(join(tmpdir(), "kiro-cli-home-"));
+    const home = tempDir;
+    const dataDir =
+      process.platform === "darwin"
+        ? join(home, "Library", "Application Support", "kiro-cli")
+        : join(home, ".local", "share", "kiro-cli");
+    mkdirSync(dataDir, { recursive: true });
+    const dbPath = join(dataDir, "data.sqlite3");
+    const seed = new DatabaseSync(dbPath);
+    seed.exec("CREATE TABLE auth_kv (key TEXT PRIMARY KEY, value TEXT)");
+    const googleSession = { access_token: "google-at", refresh_token: "google-rt", provider: "google" };
+    seed
+      .prepare("INSERT INTO auth_kv (key, value) VALUES (?, ?)")
+      .run("kirocli:social:token", JSON.stringify(googleSession));
+    seed.close();
+    vi.stubEnv("HOME", home);
+    const { saveKiroCliCredentials } = await import("../src/kiro-cli.js");
+    const { kiroMemoryIdpHeader } = await import("../src/memory.js");
+    // A Web Login whose portal callback named no provider (no login_option).
+    const providerless = {
+      refresh: "other-rt|desktop",
+      access: "other-at",
+      expires: Date.now() + 3_600_000,
+      clientId: "",
+      clientSecret: "",
+      region: "us-east-1",
+      authMethod: "desktop" as const,
+    };
+
+    try {
+      saveKiroCliCredentials(providerless);
+      // A refresh string naming some other session is not this row's session either.
+      saveKiroCliCredentials(providerless, "unrelated-rt|desktop");
+
+      // "Restart": read back what kiro-cli's store now holds. The earlier Google session is untouched, so
+      // the new token never acquires its identity.
+      const restored = tryKiroCliToken(dbPath, "kirocli:social:token", "desktop");
+      expect(restored).toMatchObject({ access: "google-at", socialProvider: "google" });
+      expect(restored?.access).not.toBe("other-at");
+      // The providerless credential itself still names no identity, so memory refuses it.
+      expect(kiroMemoryIdpHeader(providerless)).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("leaves profileArn undefined when the token has no profile", () => {

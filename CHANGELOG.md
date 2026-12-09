@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Kiro cloud memory. `createKiroMemoryClient()` (exported with `KiroMemoryError` and its types) calls the four memory operations Kiro's web service exposes to bearer clients — `PutMemory`, `GetMemory`, `DeleteMemory`, `ListMemoryChanges` — over Smithy RPCv2 CBOR on `app.kiro.dev`, with the existing Kiro sign-in (a person's sign-in: an API key carries no identity provider, which the service requires, and is refused locally). Inputs and client options are copied once through contained reads and checked against the service model's limits, and at run time against their types, before sending (a throwing getter or proxy is `invalid`, never rethrown); a response that does not match the model (including an explicit `null` for an omitted optional member), or does not answer the request sent (a change page's `from`/`to`, ADD-only full syncs, a repeated `nextToken`, a different memory id), is refused whole rather than read in part. Failures carry a `kind` (`forbidden`, `unauthorized`, `notFound`, `gone`, `conflict`, `invalid`, `throttled`, `unavailable`); an error decides the kind only when the operation declares it, at the status the model binds it to, so a proxy 404, a not-found on a 500 or on `DeleteMemory` is never an empty listing or a completed delete. Messages never carry the token, profile ARN or memory content: only error names the model declares and well-known system codes are repeated, service text is shown only for a few known fixed messages, no nested `cause` is kept, and hostile error values cannot throw past the client. The endpoint is restricted to `app.kiro.dev` and the local loopback. Opt-in tools `kiro_memory_save` / `_get` / `_list` / `_delete` register when `pi-provider-kiro.memory.enabled` is `true`. The service is gated per user by Kiro's `enableRemoteMemorySync` rollout, so most accounts currently get `forbidden`.
+- Social credentials now carry the sign-in's provider (`socialProvider`), which the memory API requires as `X-Kiro-Idp`: `kiro-cli` social tokens, and the provider's own Web Login, which reads it from the sign-in portal's `login_option`. Token refresh keeps it and writes it back to `kiro-cli`.
+
 ## [0.12.3] - 2026-10-29
 
 ### Fixed
