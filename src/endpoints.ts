@@ -42,10 +42,11 @@ export function resolveApiRegion(ssoRegion: string | undefined): string {
 }
 
 export function getKiroEndpoints(region: string): KiroEndpoints {
+  const normalized = normalizeRegion(region) ?? region;
   return {
-    region,
-    management: `https://management.${region}.kiro.dev/`,
-    runtime: `https://runtime.${region}.kiro.dev/`,
+    region: normalized,
+    management: `https://management.${normalized}.kiro.dev/`,
+    runtime: `https://runtime.${normalized}.kiro.dev/`,
   };
 }
 

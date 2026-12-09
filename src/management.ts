@@ -3,7 +3,7 @@
 
 import { createHash } from "node:crypto";
 import { debugLog, redactSensitiveText } from "./debug.js";
-import { getKiroEndpoints } from "./endpoints.js";
+import { getKiroEndpoints, getKiroRegionFromProfileArn, normalizeRegion } from "./endpoints.js";
 import { isApiKey, kiroAuthHeaders, kiroUserAgent } from "./oauth.js";
 import { exponentialBackoff, MAX_RETRY_DELAY, managementRetryConfig } from "./retry.js";
 import { kiroTokenTypeHeaders } from "./token-type.js";
@@ -332,12 +332,19 @@ export async function resolveKiroProfileArn(auth: KiroManagementAuth, providedAr
   }
 }
 
+function authForProfile(auth: KiroManagementAuth, profileArn: string | undefined): KiroManagementAuth {
+  if (!profileArn) return auth;
+  const region = resolveProfileManagementRegion(auth, profileArn);
+  return region === auth.region ? auth : { ...auth, region };
+}
+
 export async function listAvailableModels(
   auth: KiroManagementAuth,
   profileArn: string,
 ): Promise<KiroListAvailableModelsResponse> {
+  const targetAuth = authForProfile(auth, profileArn);
   const response = await requestManagement<KiroListAvailableModelsResponse>(
-    auth,
+    targetAuth,
     "ListAvailableModels",
     LIST_MODELS_PATH,
     "GET",
@@ -348,10 +355,10 @@ export async function listAvailableModels(
   );
 
   if (!Array.isArray(response.models) || response.models.length === 0) {
-    throw new Error(`Kiro management ListAvailableModels returned no models in ${auth.region}`);
+    throw new Error(`Kiro management ListAvailableModels returned no models in ${targetAuth.region}`);
   }
   if (response.models.some((model) => !model || typeof model.modelId !== "string" || !model.modelId)) {
-    throw new Error(`Kiro management ListAvailableModels returned an invalid catalog in ${auth.region}`);
+    throw new Error(`Kiro management ListAvailableModels returned an invalid catalog in ${targetAuth.region}`);
   }
 
   return response;
@@ -364,8 +371,12 @@ export async function listAvailableModels(
  */
 export function resolveProfileManagementRegion(auth: KiroManagementAuth, profileArn: string): string {
   if (isApiKey(auth.accessToken)) return API_KEY_REGION;
-  const arnRegion = /^arn:[^:]*:[^:]*:([a-z]{2}(?:-[a-z]+)+-\d):/.exec(profileArn)?.[1];
-  return arnRegion ?? profileRegionCache.get(profileCacheKey(auth)) ?? auth.region;
+  return (
+    getKiroRegionFromProfileArn(profileArn) ??
+    profileRegionCache.get(profileCacheKey(auth)) ??
+    normalizeRegion(auth.region) ??
+    auth.region
+  );
 }
 
 export async function fetchKiroModelCatalog(
@@ -373,17 +384,6 @@ export async function fetchKiroModelCatalog(
   providedProfileArn?: string,
 ): Promise<KiroListAvailableModelsResponse> {
   const profileArn = await resolveKiroProfileArn(auth, providedProfileArn);
-  // Route the models query to the region where the profile actually lives — it
-  // may differ from the SSO-derived region (#104), and ListAvailableModels is
-  // regional to the profile too, not to the login region. An API key's profile
-  // always lives in the key-issuing region, even when a pinned KIRO_PROFILE_ARN
-  // skipped discovery and left no cached region behind.
-  const region = isApiKey(auth.accessToken)
-    ? API_KEY_REGION
-    : (profileRegionCache.get(profileCacheKey(auth)) ?? auth.region);
-  if (region !== auth.region) {
-    return listAvailableModels({ ...auth, region }, profileArn);
-  }
   return listAvailableModels(auth, profileArn);
 }
 
@@ -391,8 +391,9 @@ export async function getUsageLimits<TResponse>(
   auth: KiroManagementAuth,
   request: KiroGetUsageLimitsRequest,
 ): Promise<TResponse> {
+  const targetAuth = authForProfile(auth, request.profileArn);
   const operation = "GetUsageLimits";
-  const url = new URL("Get-Usage-Limits", getKiroEndpoints(auth.region).management);
+  const url = new URL("Get-Usage-Limits", getKiroEndpoints(targetAuth.region).management);
   for (const [name, value] of Object.entries(request)) {
     if (value !== undefined) url.searchParams.set(name, String(value));
   }
@@ -403,14 +404,14 @@ export async function getUsageLimits<TResponse>(
       method: "GET",
       headers: {
         Accept: "application/json",
-        ...kiroAuthHeaders(auth.accessToken),
-        ...kiroTokenTypeHeaders(auth.accessToken),
+        ...kiroAuthHeaders(targetAuth.accessToken),
+        ...kiroTokenTypeHeaders(targetAuth.accessToken),
         "User-Agent": "pi-provider-kiro",
       },
     },
     operation,
-    auth.region,
+    targetAuth.region,
   );
 
-  return parseManagementResponse<TResponse>(response, operation, auth.region);
+  return parseManagementResponse<TResponse>(response, operation, targetAuth.region);
 }
