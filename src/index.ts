@@ -11,6 +11,9 @@ import { registerKiroUsageFooter } from "./footer-lifecycle.js";
 import { getKiroCliCredentials, getKiroCliSocialToken } from "./kiro-cli.js";
 import { getKiroIdeCredentials } from "./kiro-ide.js";
 import { setExtensionContext } from "./login-ui.js";
+import { resolveKiroProfileArn } from "./management.js";
+import type { KiroMemoryCredential } from "./memory.js";
+import { loadKiroMemoryToolsConfig, registerKiroMemoryTools } from "./memory-tools.js";
 import { getCachedModels, isCacheStale, type KiroModel, updateKiroModelsCache } from "./models.js";
 import type { KiroCredentials } from "./oauth.js";
 import { loginKiro, refreshKiroToken } from "./oauth.js";
@@ -39,6 +42,30 @@ export {
   validateKiroToolStructure,
 } from "./history-validator.js";
 export { KiroManagementHttpError } from "./management.js";
+export {
+  createKiroMemoryClient,
+  KIRO_MEMORY_DEFAULT_ENDPOINT,
+  KIRO_MEMORY_DEFAULT_NAMESPACE,
+  KIRO_MEMORY_ENDPOINT_ENV,
+  KIRO_MEMORY_LIMITS,
+  KIRO_MEMORY_TYPES,
+  type KiroListMemoryChangesInput,
+  type KiroMemory,
+  type KiroMemoryChange,
+  type KiroMemoryChangeEntry,
+  type KiroMemoryChangePage,
+  type KiroMemoryClient,
+  type KiroMemoryClientOptions,
+  type KiroMemoryCredential,
+  KiroMemoryError,
+  type KiroMemoryErrorKind,
+  type KiroMemoryOperation,
+  type KiroMemoryStatus,
+  type KiroMemoryType,
+  type KiroPutMemoryInput,
+  kiroMemoryIdpHeader,
+  resolveKiroMemoryEndpoint,
+} from "./memory.js";
 export { KIRO_MODEL_IDS, kiroModels, resolveKiroModel } from "./models.js";
 // Kiro's own error vocabulary and the predicates this provider classifies it
 // with. Published so consumers can interpret a reason code without an error
@@ -99,6 +126,43 @@ function resolveOAuthCredential(): OAuthCredentials | undefined {
   if (hostCredential) return hostCredential as OAuthCredentials;
   const credential = resolveLocalCredential();
   return credential && "access" in credential ? (credential as OAuthCredentials) : undefined;
+}
+
+/**
+ * The credential memory tools send, resolved per call. Same precedence as the
+ * footer: pi's own persisted credential, then kiro-cli / IDE. `KIRO_API_KEY` is
+ * not used: the memory service requires an identity provider, which an API key
+ * does not carry.
+ */
+async function resolveMemoryCredential(): Promise<KiroMemoryCredential | undefined> {
+  const oauth = resolveOAuthCredential() as KiroCredentials | undefined;
+  // Only the stored credential's own fields describe the sign-in; an inherited one (a polluted
+  // Object.prototype) must not supply its identity provider or profile.
+  const own = <K extends keyof KiroCredentials>(key: K): KiroCredentials[K] | undefined =>
+    oauth && Object.hasOwn(oauth, key) ? oauth[key] : undefined;
+  const access = own("access");
+  if (!access) return undefined;
+  const authMethod = own("authMethod");
+  // The service resolves an IAM Identity Center or external IdP user only from the profile ARN the request
+  // names, and the memory client refuses those sign-ins without one. A device-code IdC login or the Kiro
+  // IDE's token stores none, so look it up the way model requests do (KIRO_PROFILE_ARN, else the
+  // management API's profile list, cached per token).
+  let profileArn = own("profileArn");
+  if (!profileArn && (authMethod === "idc" || authMethod === "external-idp")) {
+    try {
+      profileArn = await resolveKiroProfileArn({ accessToken: access, region: resolveApiRegion(own("region")) });
+    } catch (error) {
+      // No profile: the memory client refuses the sign-in locally, naming the missing profile ARN.
+      console.warn(`[pi-provider-kiro] Kiro memory could not resolve a profile: ${formatSafeError(error)}`);
+    }
+  }
+  return {
+    access,
+    profileArn,
+    authMethod,
+    startUrl: own("startUrl"),
+    socialProvider: own("socialProvider"),
+  };
 }
 
 function credentialRegion(credential: KiroRefreshCredential): string {
@@ -185,6 +249,12 @@ export default function (pi: ExtensionAPI) {
     fetchUsage: fetchKiroUsage,
   });
 
+  // Opt-in tools over Kiro's cloud memory API. Off by default: the backend is
+  // rolled out per user, so most accounts would only see a 403.
+  registerKiroMemoryTools(pi, {
+    loadConfig: loadKiroMemoryToolsConfig,
+    resolveCredential: resolveMemoryCredential,
+  });
   const credential = resolveLocalCredential();
   const streamSimple = createKiroStream(loadKiroUsageTracking());
   pi.registerProvider("kiro", {

@@ -113,6 +113,180 @@ Opt in to a compact allowance indicator in Pi's footer while a Kiro model is act
 
 The badge shows the percent of your allowance **used** (e.g. `◆ Kiro 1%`), colored by consumption — comfortable below 70%, warning at 70%, and critical at 90%. It refreshes on session start, model switches, and after completed Kiro turns, throttled to avoid extra requests. It stays hidden for non-Kiro models, when no local Kiro credential is available, or if a usage lookup fails, and is disabled by default.
 
+## Kiro cloud memory
+
+Kiro keeps a per-user memory store in the cloud, behind the Kiro web service at
+`app.kiro.dev`. This provider exposes it two ways: opt-in tools the model can
+call, and a typed client for code. Both send your existing Kiro sign-in; there is
+no separate login.
+
+> **Availability.** The service only answers for accounts in Kiro's
+> `enableRemoteMemorySync` rollout, which is currently limited. Every other
+> account gets
+> `403 ForbiddenException: enableRemoteMemorySync feature is not enabled for this user`
+> (`KiroMemoryError` kind `forbidden`). There is no API to opt in.
+
+### Tools
+
+Add to `~/.pi/agent/settings.json`:
+
+```json
+{
+  "pi-provider-kiro": {
+    "memory": { "enabled": true }
+  }
+}
+```
+
+This registers four tools, whatever model is active:
+
+| Tool | Does |
+|---|---|
+| `kiro_memory_save` | Create a memory, or replace one by `memoryId` |
+| `kiro_memory_get` | Read one memory with its full content |
+| `kiro_memory_list` | List memories newest first, optionally filtered by `query` |
+| `kiro_memory_delete` | Delete a memory |
+
+Optional keys: `namespace` (default `KNOWLEDGE`, the partition Kiro's own clients
+sync) and `endpoint` (default `https://app.kiro.dev`; only that host and the
+local loopback are accepted, because the endpoint receives your token).
+The tools add no memories to the system prompt: the model reads them only by
+calling a tool.
+
+### Client
+
+```ts
+import { createKiroMemoryClient, KiroMemoryError } from "pi-provider-kiro";
+
+const memory = createKiroMemoryClient({
+  // Called per request, so a refreshed token is picked up.
+  getCredential: () => ({
+    access: creds.access, // Kiro OAuth access token from a sign-in (not a ksk_ API key)
+    profileArn: creds.profileArn,
+    authMethod: creds.authMethod, // "idc" | "desktop" | "external-idp"
+    socialProvider: creds.socialProvider, // "google" | "github" for a desktop sign-in
+  }),
+});
+
+const { memoryId } = await memory.put({
+  content: "The user indents with tabs.",
+  title: "Tabs",
+  memoryType: "USER_PREFERENCE",
+  scopes: ["Global"],
+});
+const stored = await memory.get(memoryId); // full record, including content
+const { memories, version } = await memory.listAll(); // every active memory
+const page = await memory.listChanges({ from: version }); // changes since then
+await memory.delete(memoryId);
+
+try {
+  await memory.get("missing");
+} catch (error) {
+  if (error instanceof KiroMemoryError && error.kind === "notFound") {
+    // also: forbidden, unauthorized, gone, conflict, invalid, throttled, unavailable
+  }
+}
+```
+
+What the service does and does not offer:
+
+- Exactly four operations: `PutMemory`, `GetMemory`, `DeleteMemory`,
+  `ListMemoryChanges`. There is no search and no server-side ranking;
+  `listAll` reads the whole change stream and the `kiro_memory_list` tool filters
+  locally.
+- A memory belongs to the signed-in user. The service derives the user from the
+  token; the client never sends a user id. `namespace` partitions one user's
+  memories; `scopes` are tags and do not isolate anything.
+- `put` with an existing `memoryId` replaces the whole record. A deleted id can
+  never be reused (`conflict`). Without `memoryId` the service mints one.
+- Limits: content up to 65,536 characters, title and summary 4,096, up to 50
+  scopes and 50 metadata entries (string values only). The client checks these
+  before sending, counting Unicode code points as the service model's Smithy
+  `@length` does (an emoji is one character), so a request within the model is
+  never refused locally. Ids and namespaces stay ASCII letters, digits and `-`.
+- `listChanges` pages hold 100 to 1,000 changes (`maxResults`; the service
+  defaults to 500). Each page must answer the request that was sent: it echoes
+  `from` (absent on a full sync), a concrete `to` comes back unchanged, and a
+  full sync holds only `ADD` changes. `listAll` does a full sync, follows
+  `nextToken` to the end, and refuses a listing that does not answer that
+  request or match the service model (including a repeated `nextToken`), rather
+  than returning part of it with a `version` that would skip what it missed.
+- `notFound` (the empty listing of a user who never wrote a memory, and a
+  missing memory on `get`), `gone` and `conflict` are reported only for the
+  service's own error, and only where the service model puts it: on an
+  operation that declares that error, at the HTTP status the model binds it to.
+  Anything else — a bare 404, 409 or 410 from a proxy or wrong route, a
+  modeled name on the wrong status (such as a not-found on a 500), or on an
+  operation that does not declare it — is `unavailable`, never an empty listing
+  or a completed delete. `delete` succeeds only on the service's empty success
+  answer, which it also gives for a memory already deleted or never written.
+- Responses are read strictly: a required member that is missing, or any
+  member with the wrong shape (including an explicit `null` where the model
+  omits an optional member), fails the whole call as `unavailable`.
+- Calls check their arguments at run time, so JavaScript callers get
+  `KiroMemoryError` kind `invalid` (with nothing sent) for a non-object input or
+  options, a non-string list entry, a non-string `retiredReason`, a `signal`
+  that is not an `AbortSignal`, or client options of the wrong type. Inputs and
+  options are copied once before they are checked, and a getter or proxy that
+  throws while being read is reported as `invalid` rather than rethrown.
+- The memory service requires an identity provider, so it needs a person's
+  sign-in (IAM Identity Center, Builder ID, Google, GitHub or an external IdP).
+  A `ksk_` API key (`KIRO_API_KEY`) carries none and is refused locally.
+- The credential is checked before anything is sent, and refused
+  (`unauthorized`) rather than guessed at: every field it supplies must be a
+  string, `authMethod` must be `idc`, `desktop` or `external-idp` (an absent
+  one means IAM Identity Center), and `socialProvider` must be `google` or
+  `github` on a `desktop` sign-in only. IAM Identity Center and external IdP
+  sign-ins need `profileArn`: the service identifies those users from it. The
+  memory tools look the profile up the way model requests do
+  (`KIRO_PROFILE_ARN`, else the account's profile list) when the stored
+  sign-in has none.
+- A Google or GitHub sign-in must say which one (`socialProvider`), because the
+  service requires the identity provider. The provider's Web Login and
+  `kiro-cli`'s social login both record it from the sign-in portal's answer, and
+  token refresh keeps it. A desktop credential saved before this version has
+  none and is refused locally; sign in again. A sign-in that names no provider
+  is never stored over `kiro-cli`'s saved social session, so it cannot pick up
+  an earlier sign-in's provider. A token refresh (of any sign-in kind) is
+  written back only over the session it was refreshed from, as one
+  compare-and-swap, so a refresh that finishes after a newer login (or races
+  one) never replaces it.
+- Responses are read as the service's own CBOR only: the body must be a
+  CBOR map (a byte string, list, tag or anything else is `unavailable`, never
+  an empty success), and map keys such as `__proto__` are kept as ordinary
+  entries in both directions. Text is returned exactly as sent, a leading
+  U+FEFF included. Every member is held to the length and count the service
+  model declares (content up to 65,536 characters, 50 scopes, 50 metadata
+  entries, and so on, counted in Unicode code points as Smithy counts them);
+  a response outside those bounds is `unavailable`.
+- Only the credential's, the options' and each request's own fields are read,
+  and the same holds for the stored sign-ins the memory tools use (pi's
+  `auth.json`, `kiro-cli`'s token rows and the Kiro IDE's token file).
+  A value inherited from a prototype (including a polluted `Object.prototype`)
+  never names the identity provider, profile, namespace or endpoint. A blank
+  access token is no credential, and a blank profile ARN is none.
+- When the call's `signal` aborts, the call rejects with the signal's
+  `reason`, never with whatever network or body error happened at the same
+  time. It is checked before any work and after every await, by whichever
+  function awaited: nested helpers, each public method as it resumes, and each
+  memory tool as it resumes from the client. So an aborted call never sends a
+  request after the abort and never reports a result or a later error, even when
+  the credential source, fetch or body reader ignores the signal.
+- Error messages carry the HTTP status and, when it is an error the service
+  model declares, its name; `errorType` is set only when that error is the
+  operation's own at its own status. Any other error name (from the body or a
+  header) is left out. The service's own message is shown only when it is one
+  of a few fixed texts (such as the rollout refusal above); any other service
+  text may echo the request, so it is left out. Messages never include the
+  token, the profile ARN or memory content, and a `KiroMemoryError` keeps no
+  `cause`: a transport or credential failure is named only by well-known error
+  names and system codes (e.g. `TypeError, ECONNREFUSED`), read without letting
+  a hostile value's getters throw.
+
+The operations and their limits come from the model of Kiro's web service
+(`KiroWebBearerService`, Smithy RPCv2 CBOR), the same API Kiro Agent's memory
+sync uses.
+
 ## Retry Behavior
 
 Generic transient retries such as HTTP `429` and `5xx` are handled by `pi-coding-agent` at the session layer.

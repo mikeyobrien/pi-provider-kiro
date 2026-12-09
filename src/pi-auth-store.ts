@@ -24,7 +24,9 @@ export function getPiHostKiroCredentials(agentDir = getPiAgentDir()): KiroCreden
     return undefined;
   }
 
-  const kiro = asRecord(asRecord(raw)?.kiro);
+  // Only what the file itself says: a `kiro` entry or credential field inherited from a polluted
+  // Object.prototype is not a stored sign-in, and must never become the token memory or usage calls send.
+  const kiro = ownRecord(ownRecord(raw)?.kiro);
   if (!kiro || typeof kiro.access !== "string" || !kiro.access) return undefined;
 
   if (typeof kiro.expires === "number" && Number.isFinite(kiro.expires)) {
@@ -34,6 +36,8 @@ export function getPiHostKiroCredentials(agentDir = getPiAgentDir()): KiroCreden
   return kiro as unknown as KiroCredentials;
 }
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+/** A JSON object as a null-prototype copy of its OWN members, so no read of it can reach Object.prototype. */
+function ownRecord(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return Object.assign(Object.create(null), value) as Record<string, unknown>;
 }

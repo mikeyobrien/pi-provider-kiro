@@ -319,6 +319,12 @@ function generatePkce() {
   return { codeVerifier, codeChallenge };
 }
 
+/** The social provider a portal callback's `login_option` names, in kiro-cli's spelling; undefined for anything else. */
+export function socialProviderFromLoginOption(loginOption: string | null | undefined): "google" | "github" | undefined {
+  const value = loginOption?.toLowerCase();
+  return value === "google" || value === "github" ? value : undefined;
+}
+
 /**
  * Social login flow with PKCE using a local localhost server callback.
  */
@@ -472,6 +478,11 @@ export async function runSocialLoginFlow(
           throw new Error("Missing accessToken in response");
         }
 
+        // The portal reports which social provider signed the user in as `login_option`, and the
+        // token exchange above sends it back inside redirect_uri, so the token was issued for that
+        // provider. kiro-cli reads the provider from the same parameter. Anything else is not
+        // guessed: the credential then names no provider.
+        const socialProvider = socialProviderFromLoginOption(loginOption);
         const creds = {
           refresh: `${data.refreshToken || ""}|desktop`,
           access: data.accessToken,
@@ -481,6 +492,7 @@ export async function runSocialLoginFlow(
           region,
           authMethod: "desktop" as const,
           profileArn: data.profileArn,
+          ...(socialProvider ? { socialProvider } : {}),
         };
 
         try {

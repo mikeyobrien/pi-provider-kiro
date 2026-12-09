@@ -51,6 +51,8 @@ export interface KiroCredentials extends OAuthCredentials {
   profileArn?: string;
   startUrl?: string;
   isEnterprise?: boolean;
+  /** Social sign-in provider (`google` / `github`) for a desktop token, as kiro-cli records it. */
+  socialProvider?: string;
 }
 
 export const KIRO_DESKTOP_USER_AGENT = "Kiro-Desktop/0.2.13 (darwin; arm64)";
@@ -245,7 +247,7 @@ async function useCachedCascade(
         "Refreshing expired kiro-cli credentials...",
       );
       const refreshed = await refreshKiroTokenDirect(expiredCreds);
-      saveKiroCliCredentials(refreshed as KiroCredentials);
+      saveKiroCliCredentials(refreshed as KiroCredentials, expiredCreds.refresh);
       return refreshed;
     } catch {
       // Ignore
@@ -326,8 +328,9 @@ async function refreshKiroTokenInternal(credentials: OAuthCredentials): Promise<
   try {
     const refreshed = await refreshKiroTokenDirect(credentials);
 
-    // Write refreshed tokens back to kiro-cli's SQLite DB so both stay in sync.
-    saveKiroCliCredentials(refreshed as KiroCredentials);
+    // Write refreshed tokens back to kiro-cli's SQLite DB so both stay in sync. Naming the session
+    // they were refreshed from lets a stored social provider follow its own session, and only it.
+    saveKiroCliCredentials(refreshed as KiroCredentials, credentials.refresh);
 
     return refreshed;
   } catch (refreshError) {
@@ -341,7 +344,7 @@ async function refreshKiroTokenInternal(credentials: OAuthCredentials): Promise<
     if (expiredCliCreds && expiredCliCreds.refresh !== credentials.refresh) {
       try {
         const refreshedFromCli = await refreshKiroTokenDirect(expiredCliCreds);
-        saveKiroCliCredentials(refreshedFromCli as KiroCredentials);
+        saveKiroCliCredentials(refreshedFromCli as KiroCredentials, expiredCliCreds.refresh);
         return refreshedFromCli;
       } catch {
         // Also failed, continue to remaining fallbacks
@@ -395,6 +398,9 @@ async function refreshKiroTokenDirect(credentials: OAuthCredentials): Promise<OA
       authMethod: "desktop" as KiroAuthMethod,
       profileArn: data.profileArn || (credentials as KiroCredentials).profileArn,
       startUrl: (credentials as KiroCredentials).startUrl,
+      ...((credentials as KiroCredentials).socialProvider
+        ? { socialProvider: (credentials as KiroCredentials).socialProvider }
+        : {}),
     };
   }
 
