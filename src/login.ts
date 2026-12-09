@@ -11,14 +11,14 @@
 //
 // For IAM Identity Center, the SSO region is auto-detected by probing
 // common AWS OIDC endpoints. Inference/API region is derived from SSO
-// region automatically via resolveApiRegion() in models.ts.
+// region automatically via resolveApiRegion() in endpoints.ts.
 
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import http from "node:http";
 import type { OAuthCredentials, OAuthLoginCallbacks } from "@earendil-works/pi-ai";
 import { formatSafeError } from "./debug.js";
-import { normalizeRegion } from "./endpoints.js";
+import { API_REGION_MAP, CANONICAL_KIRO_REGIONS, normalizeRegion } from "./endpoints.js";
 import { hasExtensionContext, showLoginUI, showWaitingUI } from "./login-ui.js";
 import {
   BUILDER_ID_START_URL,
@@ -53,22 +53,23 @@ function getSignal(callbacks: OAuthLoginCallbacks): AbortSignal | undefined {
 // regional endpoint cannot stall region detection indefinitely.
 const PROBE_TIMEOUT_MS = 15_000;
 
-// Regions to probe when auto-detecting the IAM Identity Center OIDC region.
-// Must cover every SSO region that resolveApiRegion() maps to a Kiro API region,
-// plus the API regions themselves. Ordered by likelihood.
-const IDC_PROBE_REGIONS = [
-  "us-east-1", // Kiro API region + common SSO region
-  "eu-west-1", // SSO region → eu-central-1 API
-  "eu-central-1", // Kiro API region + SSO region
-  "us-east-2", // SSO region → us-east-1 API
-  "eu-west-2", // SSO region → eu-central-1 API
-  "eu-west-3", // SSO region → eu-central-1 API
-  "eu-north-1", // SSO region → eu-central-1 API
-  "sa-east-1", // SSO region → us-east-1 API
+const PREFERRED_IDC_PROBE_ORDER = [
+  "us-east-1",
+  "eu-west-1",
+  "eu-central-1",
+  "us-east-2",
+  "eu-west-2",
+  "eu-west-3",
+  "eu-north-1",
+  "sa-east-1",
   "ap-southeast-1",
   "ap-northeast-1",
   "ap-northeast-2",
   "us-west-2",
+] as const;
+
+export const IDC_PROBE_REGIONS: readonly string[] = [
+  ...new Set([...PREFERRED_IDC_PROBE_ORDER, ...CANONICAL_KIRO_REGIONS, ...Object.keys(API_REGION_MAP)]),
 ];
 
 type DeviceAuth = {

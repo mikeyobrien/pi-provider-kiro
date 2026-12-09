@@ -1,7 +1,9 @@
 // ABOUTME: Resolves Kiro API regions and constructs current-service endpoints.
 // ABOUTME: Keeps management and runtime host selection independent from request URLs.
 
-const API_REGION_MAP: Record<string, string> = {
+export const CANONICAL_KIRO_REGIONS = ["us-east-1", "eu-central-1"] as const;
+
+export const API_REGION_MAP: Readonly<Record<string, string>> = {
   "sa-east-1": "us-east-1",
   "us-west-1": "us-east-1",
   "us-west-2": "us-east-1",
