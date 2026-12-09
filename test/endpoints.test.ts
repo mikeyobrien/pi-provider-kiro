@@ -18,4 +18,12 @@ describe("Kiro endpoints", () => {
       "eu-central-1",
     );
   });
+
+  it("normalizes region casing and whitespace in endpoint URLs", () => {
+    expect(getKiroEndpoints(" US-EAST-1 ")).toEqual({
+      region: "us-east-1",
+      management: "https://management.us-east-1.kiro.dev/",
+      runtime: "https://runtime.us-east-1.kiro.dev/",
+    });
+  });
 });

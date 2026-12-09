@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   fetchKiroModelCatalog,
+  getUsageLimits,
   listAvailableModels,
   resetKiroProfileArnCache,
   resolveKiroProfileArn,
+  resolveProfileManagementRegion,
 } from "../src/management.js";
 import { managementRetryConfig } from "../src/retry.js";
 
@@ -441,5 +443,55 @@ describe("Kiro management control plane", () => {
 
     await expect(resolveKiroProfileArn(auth)).resolves.toBe(profileArn);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("routes fetchKiroModelCatalog to the provided profile ARN's region when discovery is skipped", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({ models: [{ modelId: "claude-sonnet-4-5" }] }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await fetchKiroModelCatalog({ accessToken: "test-access-token", region: "eu-central-1" }, profileArn);
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const url = new URL(fetchMock.mock.calls[0][0]);
+    expect(`${url.origin}${url.pathname}`).toBe("https://management.us-east-1.kiro.dev/List-Available-Models");
+  });
+
+  it("routes direct listAvailableModels and getUsageLimits calls to the profile ARN's region (#195)", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ models: [{ modelId: "claude-sonnet-4-5" }] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            usageBreakdown: { currentUsage: 0, currentOverages: 0, usageLimit: 50, overageCharges: 0 },
+          }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const euAuth = { accessToken: "test-access-token", region: "eu-central-1" };
+    await listAvailableModels(euAuth, profileArn);
+    await getUsageLimits(euAuth, {
+      profileArn,
+      origin: "KIRO_CLI",
+      resourceType: "CREDIT",
+      isEmailRequired: false,
+    });
+
+    expect(new URL(fetchMock.mock.calls[0][0]).hostname).toBe("management.us-east-1.kiro.dev");
+    expect(new URL(fetchMock.mock.calls[1][0]).hostname).toBe("management.us-east-1.kiro.dev");
+  });
+
+  it("normalizes mis-cased profile ARN regions in resolveProfileManagementRegion (#192)", () => {
+    const upperArn = "arn:aws:codewhisperer:US-EAST-1:123456789012:profile/test";
+    expect(resolveProfileManagementRegion({ accessToken: "test-access-token", region: "eu-central-1" }, upperArn)).toBe(
+      "us-east-1",
+    );
   });
 });
