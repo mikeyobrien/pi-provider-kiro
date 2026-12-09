@@ -243,7 +243,7 @@ describe("Feature 9: Streaming Integration", () => {
 
   it("does not turn tool-shaped prose into calls when recovery is disabled", async () => {
     const prose = '[Called read with args: {"path":"example.txt"}]';
-    vi.stubGlobal("fetch", mockFetchOk(JSON.stringify({ content: prose }) + '{"contextUsagePercentage":5}'));
+    vi.stubGlobal("fetch", mockFetchOk(`${JSON.stringify({ content: prose })}{"contextUsagePercentage":5}`));
     const model = { ...makeModel({ reasoning: false }), recoverTextToolCalls: false };
     const events = await collect(streamKiro(model, makeContext(), { apiKey: "synthetic-token" }));
     const done = events.find((event) => event.type === "done");

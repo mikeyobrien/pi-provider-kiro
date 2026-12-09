@@ -3,7 +3,7 @@
 // Entry point that wires all features together via pi.registerProvider().
 
 import type { Api, Model, OAuthCredentials, RefreshModelsContext } from "@earendil-works/pi-ai";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ProviderConfig } from "@earendil-works/pi-coding-agent";
 import { formatSafeError } from "./debug.js";
 import { getKiroEndpoints, resolveApiRegion } from "./endpoints.js";
 import { loadKiroFooterConfig } from "./footer.js";
@@ -187,6 +187,33 @@ export default function (pi: ExtensionAPI) {
 
   const credential = resolveLocalCredential();
   const streamSimple = createKiroStream(loadKiroUsageTracking());
+  const oauth: NonNullable<ProviderConfig["oauth"]> & {
+    getCliCredentials: typeof getKiroCliCredentials;
+    fetchUsage: typeof fetchKiroUsage;
+  } = {
+    // Name reflects all supported auth methods: AWS Builder ID, Google, GitHub
+    name: "Kiro (Builder ID / Google / GitHub)",
+    login: loginKiro,
+    refreshToken: refreshKiroToken,
+    getApiKey: (cred: OAuthCredentials) => cred.access,
+    getCliCredentials: getKiroCliCredentials,
+    modifyModels: (models: Model<Api>[], cred: OAuthCredentials) => {
+      const apiRegion = resolveApiRegion((cred as KiroCredentials).region);
+      const cachedKiro = getCachedModels(apiRegion);
+      const nonKiro = models.filter((m: Model<Api>) => m.provider !== "kiro");
+      const credentialProfileArn = (cred as KiroCredentials).profileArn;
+      const modifiedKiro = cachedKiro.map((m: Model<Api>) => ({
+        ...m,
+        baseUrl: getKiroEndpoints(apiRegion).runtime,
+        kiroRegion: apiRegion,
+        ...(credentialProfileArn ? { kiroProfileArn: credentialProfileArn } : {}),
+      }));
+
+      return [...nonKiro, ...modifiedKiro];
+    },
+    fetchUsage: fetchKiroUsage,
+  };
+
   pi.registerProvider("kiro", {
     baseUrl: getKiroEndpoints("us-east-1").runtime,
     api: "kiro-api",
@@ -195,30 +222,7 @@ export default function (pi: ExtensionAPI) {
     // (e.g. RPC clients) see it before the async refresh below publishes.
     models: getCachedModels(credentialRegion(credential)),
     refreshModels: refreshKiroModels,
-    oauth: {
-      // Name reflects all supported auth methods: AWS Builder ID, Google, GitHub
-      name: "Kiro (Builder ID / Google / GitHub)",
-      login: loginKiro,
-      refreshToken: refreshKiroToken,
-      getApiKey: (cred: OAuthCredentials) => cred.access,
-      getCliCredentials: getKiroCliCredentials,
-      modifyModels: (models: Model<Api>[], cred: OAuthCredentials) => {
-        const apiRegion = resolveApiRegion((cred as KiroCredentials).region);
-        const cachedKiro = getCachedModels(apiRegion);
-        const nonKiro = models.filter((m: Model<Api>) => m.provider !== "kiro");
-        const credentialProfileArn = (cred as KiroCredentials).profileArn;
-        const modifiedKiro = cachedKiro.map((m: Model<Api>) => ({
-          ...m,
-          baseUrl: getKiroEndpoints(apiRegion).runtime,
-          kiroRegion: apiRegion,
-          ...(credentialProfileArn ? { kiroProfileArn: credentialProfileArn } : {}),
-        }));
-
-        return [...nonKiro, ...modifiedKiro];
-      },
-      fetchUsage: fetchKiroUsage,
-      // biome-ignore lint/suspicious/noExplicitAny: ProviderConfig.oauth doesn't include getCliCredentials but OAuthProviderInterface does
-    } as any,
+    oauth,
     streamSimple,
   });
 
