@@ -1,7 +1,8 @@
 import { get } from "node:http";
 import type { OAuthLoginCallbacks } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vitest";
-import { interactiveLogin, runSocialLoginFlow } from "../src/login.js";
+import { API_REGION_MAP, CANONICAL_KIRO_REGIONS } from "../src/endpoints.js";
+import { IDC_PROBE_REGIONS, interactiveLogin, runSocialLoginFlow } from "../src/login.js";
 import type { KiroCredentials } from "../src/oauth.js";
 import { BUILDER_ID_PROFILE_ARN, BUILDER_ID_START_URL } from "../src/oauth.js";
 
@@ -308,6 +309,15 @@ describe("Feature 10: Interactive Login", () => {
       expect(fetchMock.mock.calls[0][0]).toBe("https://oidc.eu-west-1.amazonaws.com/client/register");
       expect(creds.region).toBe("eu-west-1");
       vi.unstubAllGlobals();
+    });
+  });
+
+  describe("IDC region probe coverage", () => {
+    it("covers every canonical Kiro region and mapped SSO region without duplicates", () => {
+      const expected = [...new Set([...CANONICAL_KIRO_REGIONS, ...Object.keys(API_REGION_MAP)])];
+      const missing = expected.filter((region) => !IDC_PROBE_REGIONS.includes(region));
+      expect(missing).toEqual([]);
+      expect(new Set(IDC_PROBE_REGIONS).size).toBe(IDC_PROBE_REGIONS.length);
     });
   });
 });

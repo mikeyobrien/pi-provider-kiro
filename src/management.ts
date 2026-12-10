@@ -3,7 +3,7 @@
 
 import { createHash } from "node:crypto";
 import { debugLog, redactSensitiveText } from "./debug.js";
-import { getKiroEndpoints, getKiroRegionFromProfileArn, normalizeRegion } from "./endpoints.js";
+import { CANONICAL_KIRO_REGIONS, getKiroEndpoints, getKiroRegionFromProfileArn, normalizeRegion } from "./endpoints.js";
 import { isApiKey, kiroAuthHeaders, kiroUserAgent } from "./oauth.js";
 import { exponentialBackoff, MAX_RETRY_DELAY, managementRetryConfig } from "./retry.js";
 import { kiroTokenTypeHeaders } from "./token-type.js";
@@ -65,19 +65,10 @@ const pendingProfileRequests = new Map<string, Promise<string>>();
  */
 const profileRegionCache = new Map<string, string>();
 
-/**
- * Canonical Kiro management regions. `resolveApiRegion` funnels every SSO region
- * into one of these, but a user's actual Kiro profile may live in the other one
- * (see #104: SSO eu-west-2 -> eu-central-1 while the profile is in us-east-1).
- * ListAvailableProfiles is regional, so probe the canonical set when the primary
- * region comes back empty before giving up.
- */
-const CANONICAL_MANAGEMENT_REGIONS = ["us-east-1", "eu-central-1"] as const;
-
 function candidateManagementRegions(primary: string): string[] {
   const seen = new Set<string>([primary]);
   const candidates = [primary];
-  for (const region of CANONICAL_MANAGEMENT_REGIONS) {
+  for (const region of CANONICAL_KIRO_REGIONS) {
     if (!seen.has(region)) {
       seen.add(region);
       candidates.push(region);
