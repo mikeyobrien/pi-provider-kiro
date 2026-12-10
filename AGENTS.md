@@ -4,13 +4,13 @@
 
 ## Project Overview
 
-pi extension that connects the pi coding agent to the Kiro API (AWS CodeWhisperer/Q). Provides 17 models across 7 families with multi-provider authentication (AWS Builder ID, Google, GitHub).
+pi extension that connects the pi coding agent to the Kiro API (AWS CodeWhisperer/Q). Uses an authenticated model catalog with a static bootstrap list. See [README.md](README.md) for login options.
 
 ## Directory Structure
 
 ```
 pi-provider-kiro/
-├── src/                    # TypeScript source (9 files, one feature each)
+├── src/                    # TypeScript source (selected modules shown)
 │   ├── index.ts            # F1: Extension registration entry point
 │   ├── models.ts           # F2: Model catalog + ID resolution
 │   ├── oauth.ts            # F3: Multi-provider OAuth (Builder ID / Google / GitHub)
@@ -22,9 +22,8 @@ pi-provider-kiro/
 │   ├── stream.ts           # F9: Main streaming orchestrator
 │   ├── login.ts            # F10: Interactive login (Builder ID / IdC / social)
 │   └── history-validator.ts # F11: Conversation invariant validation + repair
-├── test/                   # 1:1 test files for each source file
-├── dist/                   # Compiled output (tsc)
-├── .agents/summary/        # Detailed documentation (architecture, components, etc.)
+├── test/                   # Vitest suites, including stream integration tests
+├── dist/                   # Bundled extension and TypeScript declarations
 ├── package.json            # Extension config: pi.extensions → dist/index.js
 ├── tsconfig.json           # ES2022, ESNext modules, strict
 └── vitest.config.ts        # Test config
@@ -75,9 +74,11 @@ Users can authenticate via:
 ## Development
 
 ```bash
-npm run build     # tsc → dist/
+npm ci            # install from the lockfile and build
+npm run build     # esbuild bundle and tsc declarations
 npm run check     # tsc --noEmit (type check only)
-npm test          # vitest run (248 tests)
+npm run lint      # biome check
+npm test          # vitest run
 npm run test:watch # vitest (watch mode)
 ```
 
@@ -86,7 +87,7 @@ npm run test:watch # vitest (watch mode)
 - All tests use Vitest
 - External calls (`fetch`, `execSync`, `existsSync`) are mocked via `vi.fn()` / `vi.stubGlobal()`
 - Stream tests mock `fetch` to return a `ReadableStream`-like reader with `read()` returning encoded JSON chunks
-- No integration tests — all unit tests with mocks
+- Tests use synthetic fixtures; stream integration tests also exercise a loopback server
 - Test file naming: `test/<source-name>.test.ts`
 - Behaviour proofs (PR verdicts, "it works" claims) drive real pi with this build: `.agents/skills/verify-pi-provider-kiro/` — read its `features/` map first.
 
@@ -101,8 +102,7 @@ npm run test:watch # vitest (watch mode)
 
 - `ZERO_COST` is a frozen shared object — don't try to mutate model costs
 - `kiro-cli.ts` uses `sqlite3` CLI via `execSync`, not a Node native module
-- Output token count is estimated (`content.length / 4`), not from the API
-- `contextUsagePercentage` is the only usage metric Kiro provides; input tokens are back-calculated
+- Streaming prefers reported metadata token counts; when missing, it estimates output with the tokenizer and can derive input from context usage.
 - Social login (Google/GitHub) requires `kiro-cli` to be installed — pi delegates the auth flow to it
 
 ## Maintaining this file
