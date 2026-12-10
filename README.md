@@ -2,16 +2,16 @@
 
 **Unofficial.** This is a community provider, not a Kiro or AWS product. Before you sign in, check which tools your Kiro subscription covers: [Kiro pricing FAQ](https://kiro.dev/pricing/#with-which-tools-can-i-use-my-kiro-subscription).
 
-A [pi](https://shittycodingagent.ai/) provider extension that connects pi to the **Kiro API** (AWS CodeWhisperer/Q), exposing **12 kiro-cli-verified models** through one provider surface.
+A [pi](https://shittycodingagent.ai/) provider extension that connects pi to the **Kiro API** (AWS CodeWhisperer/Q), with an authenticated model catalog and a built-in fallback before discovery.
 
 ## Why this exists
 
-Kiro gives you a strong free model menu, but pi needs a provider that speaks Kiro's auth, model catalog, and streaming protocol cleanly. `pi-provider-kiro` handles that bridge, including:
+`pi-provider-kiro` connects pi to Kiro’s authentication, model catalog, and streaming API:
 
 - AWS Builder ID, IAM Identity Center, Google, GitHub, and enterprise external IdP (OIDC) login flows
 - shared credentials from an existing `kiro-cli` session when available
 - reasoning-aware streaming
-- region-aware model filtering so pi only shows models your Kiro region can actually use
+- model discovery for your Kiro profile, with a bootstrap list if no catalog is cached
 
 ## Quick start
 
@@ -38,6 +38,7 @@ The login flow supports:
 - **Your organization** — IAM Identity Center start URL
 - **Google** — social login via `kiro-cli`
 - **GitHub** — social login via `kiro-cli`
+- **API Key** — enter a `ksk_…` Kiro API key in the login menu, or set `KIRO_API_KEY` before launching pi
 
 If your organization uses an external identity provider (e.g. Okta) through Kiro, log in once with
 `kiro-cli login` and the provider reuses that session — no separate pi login needed.
@@ -46,36 +47,29 @@ If you already use [kiro-cli](https://kiro.dev), the provider can reuse those cr
 
 ## Models
 
-| Family | Models | Context | Reasoning |
-|--------|--------|---------|-----------|
-| Claude Opus | `claude-opus-4-7`, `claude-opus-4-6` | 1M | ✓ |
-| Claude Sonnet 4.6 | `claude-sonnet-4-6` | 1M | ✓ |
-| Claude Sonnet 4.5 | `claude-sonnet-4-5` | 200K | ✓ |
-| Claude Sonnet 4 | `claude-sonnet-4` | 200K | ✓ |
-| Claude Haiku 4.5 | `claude-haiku-4-5` | 200K | ✗ |
-| DeepSeek 3.2 | `deepseek-3-2` | 164K | ✓ |
-| MiniMax | `minimax-m2-1`, `minimax-m2-5` | 196K | ✗ |
-| GLM 5 | `glm-5` | 200K | ✓ |
-| Qwen3 Coder | `qwen3-coder-next` | 256K | ✓ |
-| Auto | `auto` | 1M | ✓ |
+The provider uses the authenticated catalog returned for your Kiro profile when one is available. Before discovery, it falls back to a [built-in list](src/models.ts). That list does not guarantee availability or free access: what you can use depends on your Kiro profile and plan.
 
-All listed models are free to use through Kiro.
+List the models pi currently knows about for this provider:
+
+```bash
+pi --list-models kiro
+```
 
 ## Usage
 
 Once logged in, select any Kiro model in pi:
 
 ```text
-/model claude-sonnet-4-6
+/model kiro/claude-sonnet-4-6
 ```
 
-Or let Kiro pick automatically:
+If your catalog includes `auto`, you can also let Kiro pick:
 
 ```text
-/model auto
+/model kiro/auto
 ```
 
-Reasoning is automatically enabled for supported models. Use `/reasoning` to adjust the thinking budget.
+For models that support reasoning, press **Shift+Tab** in interactive pi to cycle thinking levels, or pass `--thinking <level>` on the command line.
 
 ### Estimated usage
 
@@ -154,8 +148,10 @@ with `ERR_MODULE_NOT_FOUND`. The types resolve without them under the usual
 ## Development
 
 ```bash
-npm run build       # Compile TypeScript
+npm ci              # Install from the lockfile and build
+npm run build       # Bundle the extension and emit TypeScript declarations
 npm run check       # Type check (no emit)
+npm run lint        # Run Biome
 npm test            # Run the Vitest suite
 npm run test:watch  # Watch mode
 ```
@@ -167,7 +163,7 @@ The extension is organized as one feature per file:
 ```
 src/
 ├── index.ts            # Extension registration
-├── models.ts           # 12 model definitions + ID resolution
+├── models.ts           # Catalog cache, bootstrap models, and ID resolution
 ├── oauth.ts            # Multi-provider auth (Builder ID / Google / GitHub)
 ├── kiro-cli.ts         # kiro-cli credential sharing
 ├── transform.ts        # Message format conversion
@@ -178,7 +174,7 @@ src/
 └── stream.ts           # Main streaming orchestrator
 ```
 
-See [AGENTS.md](AGENTS.md) for detailed development guidance and [.agents/summary/](/.agents/summary/index.md) for full architecture documentation.
+See [AGENTS.md](AGENTS.md) for development guidance and the [verification feature map](.agents/skills/verify-pi-provider-kiro/features/README.md) for end-to-end test recipes.
 
 ## License
 
