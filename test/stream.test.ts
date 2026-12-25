@@ -8,6 +8,7 @@ import type {
   ImageContent,
   Model,
   TextContent,
+  Tool,
   ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
@@ -15,7 +16,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { findJsonEnd } from "../src/bracket-tool-parser.js";
 import { resetCacheEstimatorForTests } from "../src/cache-estimator.js";
 import { validateKiroConversation, validateKiroToolStructure } from "../src/history-validator.js";
-import { kiroModels } from "../src/models.js";
+import type { KiroCatalogModel } from "../src/management.js";
+import { kiroModels, mapKiroCatalogModels } from "../src/models.js";
 import { capacityRetryConfig, retryConfig } from "../src/retry.js";
 import { createKiroStream, resetProfileArnCache, streamKiro } from "../src/stream.js";
 import { EMPTY_CONTENT_PLACEHOLDER, type KiroHistoryEntry } from "../src/transform.js";
@@ -126,6 +128,30 @@ function effortSchema(field: "reasoning" | "output_config", values: string[]): R
     },
     additionalProperties: false,
   };
+}
+
+/** The `amazon-ergo` row's request-fields schema as the live catalog returned it on 2026-12-25. */
+const amazonErgoCatalogRow: KiroCatalogModel = {
+  modelId: "amazon-ergo",
+  additionalModelRequestFieldsSchema: {
+    type: "object",
+    properties: {
+      reasoning: {
+        type: "object",
+        properties: {
+          summary: { type: "string", enum: ["auto", "concise", "detailed"], default: "auto" },
+          effort: { type: "string", pattern: "^(low|medium|high|xhigh|max)$", default: "medium" },
+        },
+        additionalProperties: false,
+      },
+    },
+    additionalProperties: false,
+  },
+};
+
+function boundedTool(content: Record<string, unknown>): Tool {
+  const parameters = { type: "object", properties: { content } };
+  return { name: "show_doc", description: "Show a document", parameters: parameters as unknown as Tool["parameters"] };
 }
 
 async function collect(stream: ReturnType<typeof streamKiro>): Promise<AssistantMessageEvent[]> {
@@ -456,6 +482,59 @@ describe("Feature 9: Streaming Integration", () => {
         expect(content).not.toContain("<thinking_mode>");
         expect(content).not.toContain("<max_thinking_length>");
       }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("sends the effort of a catalog row that declares its levels as a pattern", async () => {
+    const [model] = mapKiroCatalogModels([amazonErgoCatalogRow], "us-east-1");
+    const levels = ["low", "medium", "high", "xhigh", "max"] as const;
+
+    for (const reasoning of levels) {
+      const mockFetch = mockFetchOk('{"content":"Hi"}{"contextUsagePercentage":10}');
+      vi.stubGlobal("fetch", mockFetch);
+      try {
+        await collect(streamKiro(model, makeContext(), { apiKey: "test-token", reasoning }));
+        const body = JSON.parse(mockFetch.mock.calls[0][1].body);
+        expect(body.additionalModelRequestFields).toEqual({ reasoning: { effort: reasoning } });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  });
+
+  it.each([
+    ["amazon-ergo", 1_048_576, 1_048_576],
+    ["amazon-ergo", 5_000_000, 4_194_304],
+    ["claude-opus-4.8", 5_000_000, 5_000_000],
+    ["auto", 5_000_000, 5_000_000],
+  ])("sends %s a tool maxLength of %d as %d", async (kiroModelId, declared, sent) => {
+    const mockFetch = mockFetchOk('{"content":"Hi"}{"contextUsagePercentage":10}');
+    vi.stubGlobal("fetch", mockFetch);
+    try {
+      const context = { ...makeContext(), tools: [boundedTool({ type: "string", maxLength: declared })] };
+      await collect(streamKiro(makeModel({ id: kiroModelId, kiroModelId }), context, { apiKey: "test-token" }));
+
+      const body = JSON.parse(mockFetch.mock.calls[0][1].body);
+      const [spec] = body.conversationState.currentMessage.userInputMessage.userInputMessageContext.tools;
+      expect(spec.toolSpecification.inputSchema.json.properties.content.maxLength).toBe(sent);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("ends the turn without a request when a tool schema cannot be fitted", async () => {
+    const mockFetch = vi.fn();
+    vi.stubGlobal("fetch", mockFetch);
+    try {
+      const context = { ...makeContext(), tools: [boundedTool({ const: { maxLength: 5_000_000 } })] };
+      const model = makeModel({ id: "amazon-ergo", kiroModelId: "amazon-ergo" });
+      const events = await collect(streamKiro(model, context, { apiKey: "test-token" }));
+
+      const error = events.find((event) => event.type === "error");
+      expect(error?.type === "error" && error.error.errorMessage).toMatch(/"show_doc".*maxLength 5000000/);
+      expect(mockFetch).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
     }
