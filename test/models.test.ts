@@ -47,6 +47,11 @@ function effortSchema(
   };
 }
 
+function patternSchema(pattern: unknown, values?: string[]): Record<string, unknown> {
+  const effort = { type: "string", pattern, ...(values ? { enum: values } : {}) };
+  return { type: "object", properties: { reasoning: { type: "object", properties: { effort } } } };
+}
+
 const catalogFixture: KiroCatalogModel[] = [
   {
     modelId: "openai-gpt-5.6",
@@ -453,6 +458,47 @@ describe("Feature 2: Model Definitions", () => {
     it("returns undefined when no supported effort enum is present", () => {
       expect(deriveThinkingConfig(deriveKiroEffort({ type: "object", properties: {} }))).toBeUndefined();
       expect(deriveThinkingConfig({ field: "reasoning", values: [], summarizedThinking: false })).toBeUndefined();
+    });
+
+    it("maps a catalog row that declares its effort levels as a pattern", () => {
+      const [model] = mapKiroCatalogModels(
+        [
+          {
+            modelId: "amazon-ergo",
+            additionalModelRequestFieldsSchema: patternSchema("^(low|medium|high|xhigh|max)$"),
+          },
+        ],
+        TEST_REGION,
+      );
+      expect(model).toMatchObject({
+        reasoning: true,
+        thinkingLevelMap: { xhigh: "xhigh", max: "max" },
+        thinking: { mode: "effort", efforts: ["low", "medium", "high", "xhigh", "max"] },
+      });
+    });
+
+    it.each([
+      "low|medium|high",
+      "^low|high$",
+      "^(low|high)",
+      "(low|high)$",
+      "^(low|)$",
+      "^()$",
+      "^(low|hi.*)$",
+      "^(low|(high|max))$",
+      "^[a-z]+$",
+      42,
+    ])("keeps a row non-reasoning when its effort pattern is %s", (pattern) => {
+      const [model] = mapKiroCatalogModels(
+        [{ modelId: "amazon-ergo", additionalModelRequestFieldsSchema: patternSchema(pattern) }],
+        TEST_REGION,
+      );
+      expect(model.reasoning).toBe(false);
+      expect(model.thinking).toBeUndefined();
+    });
+
+    it("prefers an effort enum over a pattern", () => {
+      expect(deriveKiroEffort(patternSchema("^(low|medium|high)$", ["low", "high"]))?.values).toEqual(["low", "high"]);
     });
 
     it("filters values outside omp's effort enum", () => {

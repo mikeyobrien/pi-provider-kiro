@@ -72,6 +72,7 @@ import { ThinkingTagParser } from "./thinking-parser.js";
 import { kiroTokenTypeHeaders } from "./token-type.js";
 import { countTokens } from "./tokenizer.js";
 import { normalizeToolName } from "./tool-name-aliases.js";
+import { fitToolSchemas } from "./tool-schema.js";
 import { parseToolUseCalls } from "./tool-use-parser.js";
 import {
   buildHistory,
@@ -682,6 +683,7 @@ function streamKiroWithUsageTracking(
         kiroModelId,
         options?.reasoning,
       );
+      const fittedTools = fitToolSchemas(currentTools, kiroModelId);
       const thinkingEnabled = !!options?.reasoning || model.reasoning;
       debugLog("request.init", {
         endpoint,
@@ -884,7 +886,7 @@ function streamKiroWithUsageTracking(
         // declares no current tools is rejected by Kiro as "Improperly formed
         // request" because history references toolUses with no tool catalog.
         let uimc: { toolResults?: KiroToolResult[]; tools?: KiroToolSpec[] } | undefined;
-        const baseTools = currentTools.length ? convertToolsToKiro(currentTools) : [];
+        const baseTools = convertToolsToKiro(fittedTools);
         const finalTools = history.length > 0 ? addPlaceholderTools(baseTools, history) : baseTools;
         if (currentToolResults.length > 0 || finalTools.length > 0) {
           uimc = {};

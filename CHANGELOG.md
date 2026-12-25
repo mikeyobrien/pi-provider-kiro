@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A tool whose schema has a `maxLength` above 4,194,304, a `minLength` above 1,000,000, or a `maxItems` or `minItems` above 10,000 no longer fails every turn on a non-Claude model with `400 TOOL_SCHEMA_INVALID`. The value is clamped to Kiro's limit in the request; the tool itself is not changed. Claude models and `auto` accept larger values and still get the schema as declared. If the value is inside a `const` or `enum`, where changing it would change what the tool accepts, the turn ends with an error naming the tool and the keyword.
+- Models whose catalog row declares its reasoning effort levels as a `pattern` such as `^(low|medium|high|xhigh|max)$` instead of an `enum`, as `amazon-ergo` does, are now listed as reasoning models with those levels, and the selected effort is sent. A cached catalog picks this up at its next hourly refresh.
+
 ## [0.12.3] - 2026-10-29
 
 ### Fixed
